@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>カロリー計算サイト</title>
+    <style>
+        body {
+            font-family: "Hiragino Sans", sans-serif;
+            background: #f7f7f7;
+            padding: 30px;
+        }
+        .calculator-container {
+            background: #fff;
+            border-radius: 12px;
+            padding: 25px;
+            max-width: 700px;
+            margin: auto;
+            box-shadow: 0 0 10px rgba(0,0,0,0.1);
+        }
+        h1 {
+            text-align: center;
+            color: #333;
+        }
+        .user-info, .meals-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+            margin-top: 20px;
+        }
+        label {
+            display: block;
+            font-weight: bold;
+            margin-bottom: 4px;
+        }
+        input, select {
+            width: 100%;
+            padding: 6px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+        }
+        button {
+            margin-top: 25px;
+            width: 100%;
+            padding: 10px;
+            font-size: 1.1em;
+            background: #0078D7;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+        }
+        button:hover { background: #005fa3; }
+        .result {
+            margin-top: 25px;
+            padding: 15px;
+            background: #f0f9ff;
+            border-radius: 8px;
+            border: 1px solid #bde0fe;
+        }
+        .chart-wrapper {
+            margin-top: 25px;
+        }
+    </style>
+
+    <!-- Chart.js 読み込み -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+<div class="calculator-container">
+    <h1>カロリー計算</h1>
+
+    <div class="user-info">
+        <div class="info-item">
+            <label for="height">身長 (cm)</label>
+            <input type="number" id="height" placeholder="例: 170">
+        </div>
+        <div class="info-item">
+            <label for="weight">体重 (kg)</label>
+            <input type="number" id="weight" placeholder="例: 60">
+        </div>
+        <div class="info-item">
+            <label for="age">年齢</label>
+            <input type="number" id="age" placeholder="例: 20">
+        </div>
+        <div class="info-item">
+            <label for="gender">性別</label>
+            <select id="gender">
+                <option value="male">男性</option>
+                <option value="female">女性</option>
+            </select>
+        </div>
+    </div>
+
+    <div class="meals-grid">
+        <div class="meal-item"><label>食事1</label><select id="meal1"></select></div>
+        <div class="meal-item"><label>食事2</label><select id="meal2"></select></div>
+        <div class="meal-item"><label>食事3</label><select id="meal3"></select></div>
+        <div class="meal-item"><label>食事4</label><select id="meal4"></select></div>
+        <div class="meal-item"><label>食事5</label><select id="meal5"></select></div>
+        <div class="meal-item"><label>食事6</label><select id="meal6"></select></div>
+    </div>
+
+    <button id="calculateBtn">計算する</button>
+
+    <div id="result" class="result" style="display:none;"></div>
+
+    <div class="chart-wrapper">
+        <canvas id="radarChart" width="400" height="400"></canvas>
+    </div>
+</div>
+
+<script>
+let radarChart = null;
+
+document.addEventListener('DOMContentLoaded', async function() {
+    const genderMap = { "male": 1, "female": 2 };
+
+    // === 1. メニュー一覧取得 ===
+    let menuNames = [];
+    try {
+        const res = await fetch("http://127.0.0.1:5000/menu_list");
+        const data = await res.json();
+        menuNames = data.menus || [];
+        console.log("メニュー取得:", menuNames.length, "件");
+    } catch (e) {
+        console.error("メニュー一覧の取得に失敗:", e);
+    }
+
+    // === 2. セレクトボックスを埋める ===
+    let optionsHTML = '<option value="none">--- 選択してください ---</option>';
+    menuNames.forEach(name => {
+        optionsHTML += `<option value="${name}">${name}</option>`;
+    });
+
+    document.querySelectorAll('.meals-grid select').forEach(select => {
+        select.innerHTML = optionsHTML;
+    });
+
+    // === 3. 計算ボタン ===
+    const calculateButton = document.getElementById('calculateBtn');
+    const resultDiv = document.getElementById("result");
+
+    calculateButton.addEventListener('click', async function() {
+        const height = parseFloat(document.getElementById('height').value);
+        const weight = parseFloat(document.getElementById('weight').value);
+        const age    = parseFloat(document.getElementById('age').value);
+        const genderStr = document.getElementById('gender').value;
+        const gender = genderMap[genderStr];
+
+        const meals = {};
+        for (let i = 1; i <= 6; i++) {
+            meals[`meal${i}`] = document.getElementById(`meal${i}`).value;
+        }
+
+        const requestData = {
+            userInfo: { height, weight, age, gender },
+            meals: meals
+        };
+
+        console.log("送信データ:", requestData);
+
+        resultDiv.style.display = "block";
+        resultDiv.textContent = "計算中…";
+
+        let data;
+        try {
+            const res = await fetch("http://127.0.0.1:5000/get_nutrition", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(requestData)
+            });
+            if (!res.ok) {
+                throw new Error("HTTP status " + res.status);
+            }
+            data = await res.json();
+        } catch (e) {
+            console.error("計算API呼び出し失敗:", e);
+            resultDiv.textContent = "サーバとの通信に失敗しました。";
+            return;
+        }
+
+        console.log("サーバからの応答:", data);
+
+        // ==== BMI計算 ====
+        let bmi = null;
+        let bmiResult = "";
+        if (!isNaN(height) && !isNaN(weight) && height > 0) {
+            const h = height / 100;  // m に変換
+            bmi = weight / (h * h);
+            bmi = Math.round(bmi * 10) / 10;  // 小数1桁
+
+            if (bmi < 18.5) bmiResult = "（低体重）";
+            else if (bmi < 25) bmiResult = "（普通体重）";
+            else if (bmi < 30) bmiResult = "（肥満1度）";
+            else if (bmi < 35) bmiResult = "（肥満2度）";
+            else if (bmi < 40) bmiResult = "（肥満3度）";
+            else bmiResult = "（肥満4度）";
+        }
+
+        // ==== 結果HTML ====
+        let html = `<h3>合計カロリー：${data.total_kcal} kcal</h3>`;
+        if (bmi !== null) {
+            html += `<p><b>BMI：</b> ${bmi} ${bmiResult}</p>`;
+        }
+
+        if (data.breakdown && data.breakdown.length) {
+            html += "<ul>";
+            data.breakdown.forEach(([name, kcal, qty]) => {
+                html += `<li>${name} (${kcal} kcal × ${qty})</li>`;
+            });
+            html += "</ul>";
+        }
+        if (data.not_found && data.not_found.length) {
+            html += `<p style="color:red;">未登録メニュー: ${data.not_found.join("、")}</p>`;
+        }
+
+        resultDiv.innerHTML = html;
+
+        // ==== レーダーチャート ====
+        const recommendedDaily = data.recommended || {};
+        const total = data.total || {};
+
+        const recommended = {
+            energy:   (recommendedDaily.energy   || 0) / 3,
+            carbs:    (recommendedDaily.carbs    || 0) / 3,
+            fat:      (recommendedDaily.fat      || 0) / 3,
+            vitaminA: (recommendedDaily.vitaminA || 0) / 3,
+            vitaminB1:(recommendedDaily.vitaminB1|| 0) / 3,
+            salt:     (recommendedDaily.salt     || 0) / 3,
+            iron:     (recommendedDaily.iron     || 0) / 3,
+        };
+
+        const chartKeys = ['carbs', 'fat', 'vitaminA', 'vitaminB1', 'salt', 'iron'];
+        const ratio = chartKeys.map(key => {
+            const rec = recommended[key] || 0;
+            if (rec <= 0) return 0;
+            return (total[key] || 0) / rec;
+        });
+
+        console.log("レーダーチャート比率:", ratio);
+
+        const ctx = document.getElementById("radarChart");
+        if (!ctx) {
+            console.error("radarChart キャンバスが見つかりません");
+            return;
+        }
+
+        if (radarChart) {
+            radarChart.destroy();
+        }
+
+        radarChart = new Chart(ctx, {
+            type: 'radar',
+            data: {
+                labels: ['炭水化物', '脂質', 'ビタミンA', 'ビタミンB1', '塩分', '鉄'],
+                datasets: [{
+                    label: '目安比率 (1 = 1食の目安)',
+                    data: ratio,
+                    backgroundColor: 'rgba(54, 162, 235, 0.2)',
+                    borderColor: 'rgba(54, 162, 235, 1)',
+                    borderWidth: 2
+                }]
+            },
+            options: {
+                scales: {
+                    r: {
+                        beginAtZero: true,
+                        max: 2
+                    }
+                }
+            }
+        });
+    });
+});
+</script>
+
+</body>
+</html>
